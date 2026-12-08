@@ -102,3 +102,14 @@ resource "aws_nat_gateway" "main" {
     Name = "${var.project_name}-nat-gateway"
   }
 }
+
+# SSH key pair for logging in to the servers. Only the public key is sent
+# to AWS; the private key stays in ~/.ssh on the admin's machine.
+resource "aws_key_pair" "main" {
+  key_name   = "${var.project_name}-key"
+  public_key = file(pathexpand("~/.ssh/bankapp-key.pub"))
+
+  tags = {
+    Name = "${var.project_name}-key"
+  }
+}
