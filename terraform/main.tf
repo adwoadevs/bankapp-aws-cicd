@@ -632,6 +632,23 @@ resource "aws_iam_role_policy" "docker_read_ansible_key" {
   })
 }
 
+# Lets the Docker hosts read the Nexus docker-pull password, to log in and pull images.
+resource "aws_iam_role_policy" "docker_read_nexus_secret" {
+  name = "read-nexus-docker-pull-secret"
+  role = aws_iam_role.docker.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = data.aws_secretsmanager_secret.nexus["docker-pull"].arn
+      }
+    ]
+  })
+}
+
 resource "aws_iam_instance_profile" "docker" {
   name = "${var.project_name}-docker-profile"
   role = aws_iam_role.docker.name
@@ -667,6 +684,7 @@ resource "aws_instance" "docker" {
   user_data = templatefile("${path.module}/user_data/docker_host.sh", {
     environment           = each.key
     ansible_key_parameter = aws_ssm_parameter.ansible_public_key.name
+    nexus_address         = aws_instance.nexus.private_ip
   })
 
   lifecycle {

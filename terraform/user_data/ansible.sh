@@ -102,4 +102,5 @@ prod
 nexus_address=${nexus_address}
 ansible_user=ec2-user
 ansible_ssh_private_key_file=/home/ec2-user/.ssh/ansible_key
+ansible_ssh_common_args='-o StrictHostKeyChecking=accept-new'
 EOF

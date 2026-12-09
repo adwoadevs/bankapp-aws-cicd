@@ -1,0 +1,78 @@
+---
+# Deploys the BankApp container on the stage or prod Docker host. Started by
+# Jenkins through SSM Run Command after the image is pushed, for example:
+#   ansible-playbook deploy-app.yml -e target=stage -e app_version=1.0.42
+# Rollback: run it again with the previous version.
+
+- name: Check the inputs
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Check target and version were given
+      ansible.builtin.assert:
+        that:
+          - target is defined
+          - target in ["stage", "prod"]
+          - app_version is defined
+          - app_version != "latest"
+        fail_msg: "Run with -e target=stage|prod -e app_version=<version>. The tag 'latest' is not used."
+
+- name: Deploy the BankApp container
+  hosts: "{{ target }}"
+  become: true
+  gather_facts: false
+
+  vars:
+    registry: "{{ nexus_address }}:8085"
+    image: "{{ registry }}/bankapp:{{ app_version }}"
+    nexus_user: docker-pull
+    # The default profile uses the built-in H2 database until the database
+    # sprint; then this becomes prod.
+    spring_profile: default
+
+  tasks:
+    - name: Read the Nexus docker-pull password from Secrets Manager
+      ansible.builtin.command: >
+        /usr/local/bin/aws secretsmanager get-secret-value
+        --region eu-west-3
+        --secret-id bankapp/nexus/docker-pull-password
+        --query SecretString --output text
+      register: nexus_password
+      changed_when: false
+      no_log: true
+
+    - name: Pull the image and run the container
+      block:
+        - name: Log in to the Nexus registry
+          community.docker.docker_login:
+            registry_url: "{{ registry }}"
+            username: "{{ nexus_user }}"
+            password: "{{ nexus_password.stdout }}"
+          no_log: true
+
+        - name: Run the BankApp container
+          community.docker.docker_container:
+            name: bankapp
+            image: "{{ image }}"
+            state: started
+            restart_policy: unless-stopped
+            published_ports:
+              - "8080:8080"
+            env:
+              SPRING_PROFILES_ACTIVE: "{{ spring_profile }}"
+
+      always:
+        - name: Log out of the Nexus registry
+          community.docker.docker_login:
+            registry_url: "{{ registry }}"
+            state: absent
+
+    - name: Wait until the app reports healthy
+      ansible.builtin.uri:
+        url: http://localhost:8080/actuator/health
+        return_content: true
+      register: health
+      until: health.status == 200 and health.json.status == "UP"
+      retries: 30
+      delay: 10
