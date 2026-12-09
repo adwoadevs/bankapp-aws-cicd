@@ -188,6 +188,41 @@ resource "aws_security_group" "bastion" {
   }
 }
 
+# Security group for Jenkins: SSH and web UI from the bastion only.
+resource "aws_security_group" "jenkins" {
+  name        = "${var.project_name}-jenkins-sg"
+  description = "Jenkins - SSH and web UI from bastion only"
+  vpc_id      = aws_vpc.main.id
+
+  ingress {
+    description     = "SSH from bastion"
+    from_port       = 22
+    to_port         = 22
+    protocol        = "tcp"
+    security_groups = [aws_security_group.bastion.id]
+  }
+
+  ingress {
+    description     = "Jenkins web UI from bastion (SSH tunnel)"
+    from_port       = 8080
+    to_port         = 8080
+    protocol        = "tcp"
+    security_groups = [aws_security_group.bastion.id]
+  }
+
+  egress {
+    description = "All outbound traffic"
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = {
+    Name = "${var.project_name}-jenkins-sg"
+  }
+}
+
 # Bastion host: the only server reachable from the internet, used to
 # reach the private servers. SSH is limited to the admin IP.
 resource "aws_instance" "bastion" {
@@ -216,5 +251,38 @@ resource "aws_instance" "bastion" {
 
   tags = {
     Name = "${var.project_name}-bastion"
+  }
+}
+
+# Jenkins server: runs the CI/CD pipeline. Private subnet, no public IP;
+# reached through the bastion or Session Manager.
+resource "aws_instance" "jenkins" {
+  ami                    = data.aws_ami.rhel.id
+  instance_type          = "t3.medium"
+  subnet_id              = aws_subnet.private[0].id
+  vpc_security_group_ids = [aws_security_group.jenkins.id]
+  key_name               = aws_key_pair.main.key_name
+  iam_instance_profile   = aws_iam_instance_profile.ec2.name
+
+  # Require IMDSv2 tokens for the instance metadata service.
+  metadata_options {
+    http_endpoint = "enabled"
+    http_tokens   = "required"
+  }
+
+  root_block_device {
+    volume_type = "gp3"
+    volume_size = 30
+    encrypted   = true
+  }
+
+  user_data = file("${path.module}/user_data/jenkins.sh")
+
+  lifecycle {
+    ignore_changes = [ami]
+  }
+
+  tags = {
+    Name = "${var.project_name}-jenkins"
   }
 }
