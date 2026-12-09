@@ -210,6 +210,14 @@ resource "aws_security_group" "jenkins" {
     security_groups = [aws_security_group.bastion.id]
   }
 
+  ingress {
+    description = "SonarQube webhook to Jenkins (quality gate result)"
+    from_port   = 8080
+    to_port     = 8080
+    protocol    = "tcp"
+    cidr_blocks = [var.private_subnet_cidrs[1]]
+  }
+
   egress {
     description = "All outbound traffic"
     from_port   = 0
@@ -220,6 +228,41 @@ resource "aws_security_group" "jenkins" {
 
   tags = {
     Name = "${var.project_name}-jenkins-sg"
+  }
+}
+
+# Security group for SonarQube: web UI and API for Jenkins and the bastion.
+resource "aws_security_group" "sonarqube" {
+  name        = "${var.project_name}-sonarqube-sg"
+  description = "SonarQube - SSH from bastion, web UI from Jenkins and bastion"
+  vpc_id      = aws_vpc.main.id
+
+  ingress {
+    description     = "SSH from bastion"
+    from_port       = 22
+    to_port         = 22
+    protocol        = "tcp"
+    security_groups = [aws_security_group.bastion.id]
+  }
+
+  ingress {
+    description     = "SonarQube web UI and API from Jenkins and bastion"
+    from_port       = 9000
+    to_port         = 9000
+    protocol        = "tcp"
+    security_groups = [aws_security_group.jenkins.id, aws_security_group.bastion.id]
+  }
+
+  egress {
+    description = "All outbound traffic"
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = {
+    Name = "${var.project_name}-sonarqube-sg"
   }
 }
 
@@ -284,5 +327,38 @@ resource "aws_instance" "jenkins" {
 
   tags = {
     Name = "${var.project_name}-jenkins"
+  }
+}
+
+# SonarQube server: code quality and security analysis. Runs SonarQube and
+# PostgreSQL in Docker. Private subnet in the second availability zone.
+resource "aws_instance" "sonarqube" {
+  ami                    = data.aws_ami.rhel.id
+  instance_type          = "t3.large"
+  subnet_id              = aws_subnet.private[1].id
+  vpc_security_group_ids = [aws_security_group.sonarqube.id]
+  key_name               = aws_key_pair.main.key_name
+  iam_instance_profile   = aws_iam_instance_profile.ec2.name
+
+  # Require IMDSv2 tokens for the instance metadata service.
+  metadata_options {
+    http_endpoint = "enabled"
+    http_tokens   = "required"
+  }
+
+  root_block_device {
+    volume_type = "gp3"
+    volume_size = 30
+    encrypted   = true
+  }
+
+  user_data = file("${path.module}/user_data/sonarqube.sh")
+
+  lifecycle {
+    ignore_changes = [ami]
+  }
+
+  tags = {
+    Name = "${var.project_name}-sonarqube"
   }
 }

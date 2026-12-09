@@ -27,3 +27,8 @@ output "jenkins_private_ip" {
   description = "Private IP address of the Jenkins server"
   value       = aws_instance.jenkins.private_ip
 }
+
+output "sonarqube_private_ip" {
+  description = "Private IP address of the SonarQube server"
+  value       = aws_instance.sonarqube.private_ip
+}
