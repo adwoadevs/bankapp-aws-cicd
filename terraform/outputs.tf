@@ -37,3 +37,8 @@ output "ansible_private_ip" {
   description = "Private IP address of the Ansible server"
   value       = aws_instance.ansible.private_ip
 }
+
+output "docker_host_private_ips" {
+  description = "Private IP addresses of the Docker hosts, by environment"
+  value       = { for env, host in aws_instance.docker : env => host.private_ip }
+}

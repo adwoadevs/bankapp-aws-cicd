@@ -293,6 +293,42 @@ resource "aws_security_group" "ansible" {
   }
 }
 
+# Security group for the Docker hosts (stage and prod): SSH from the bastion
+# and Ansible, and the application port from the bastion for testing.
+resource "aws_security_group" "docker" {
+  name        = "${var.project_name}-docker-sg"
+  description = "Docker hosts - SSH from bastion and Ansible, app port from bastion"
+  vpc_id      = aws_vpc.main.id
+
+  ingress {
+    description     = "SSH from bastion and Ansible"
+    from_port       = 22
+    to_port         = 22
+    protocol        = "tcp"
+    security_groups = [aws_security_group.bastion.id, aws_security_group.ansible.id]
+  }
+
+  ingress {
+    description     = "BankApp from bastion (testing through an SSH tunnel)"
+    from_port       = 8080
+    to_port         = 8080
+    protocol        = "tcp"
+    security_groups = [aws_security_group.bastion.id]
+  }
+
+  egress {
+    description = "All outbound traffic"
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = {
+    Name = "${var.project_name}-docker-sg"
+  }
+}
+
 # Bastion host: the only server reachable from the internet, used to
 # reach the private servers. SSH is limited to the admin IP.
 resource "aws_instance" "bastion" {
@@ -486,5 +522,94 @@ resource "aws_instance" "ansible" {
 
   tags = {
     Name = "${var.project_name}-ansible"
+  }
+}
+
+# IAM role for the Docker hosts: Session Manager access, plus permission to
+# read the Ansible public key from Parameter Store (least privilege).
+resource "aws_iam_role" "docker" {
+  name = "${var.project_name}-docker-role"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect    = "Allow"
+        Principal = { Service = "ec2.amazonaws.com" }
+        Action    = "sts:AssumeRole"
+      }
+    ]
+  })
+
+  tags = {
+    Name = "${var.project_name}-docker-role"
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "docker_ssm" {
+  role       = aws_iam_role.docker.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+resource "aws_iam_role_policy" "docker_read_ansible_key" {
+  name = "read-ansible-public-key"
+  role = aws_iam_role.docker.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "ssm:GetParameter"
+        Resource = aws_ssm_parameter.ansible_public_key.arn
+      }
+    ]
+  })
+}
+
+resource "aws_iam_instance_profile" "docker" {
+  name = "${var.project_name}-docker-profile"
+  role = aws_iam_role.docker.name
+}
+
+# Docker hosts: run the BankApp containers. One for stage (first private
+# subnet) and one for prod (second private subnet). No public IPs.
+resource "aws_instance" "docker" {
+  for_each = {
+    stage = aws_subnet.private[0].id
+    prod  = aws_subnet.private[1].id
+  }
+
+  ami                    = data.aws_ami.rhel.id
+  instance_type          = "t3.small"
+  subnet_id              = each.value
+  vpc_security_group_ids = [aws_security_group.docker.id]
+  key_name               = aws_key_pair.main.key_name
+  iam_instance_profile   = aws_iam_instance_profile.docker.name
+
+  # Require IMDSv2 tokens for the instance metadata service.
+  metadata_options {
+    http_endpoint = "enabled"
+    http_tokens   = "required"
+  }
+
+  root_block_device {
+    volume_type = "gp3"
+    volume_size = 20
+    encrypted   = true
+  }
+
+  user_data = templatefile("${path.module}/user_data/docker_host.sh", {
+    environment           = each.key
+    ansible_key_parameter = aws_ssm_parameter.ansible_public_key.name
+  })
+
+  lifecycle {
+    ignore_changes = [ami]
+  }
+
+  tags = {
+    Name        = "${var.project_name}-${each.key}"
+    Environment = each.key
   }
 }
