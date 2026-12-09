@@ -785,3 +785,55 @@ resource "aws_instance" "nexus" {
     Name = "${var.project_name}-nexus"
   }
 }
+
+# DNS and HTTPS: the hosted zone is created outside Terraform (so its
+# nameservers never change); Terraform only looks it up.
+data "aws_route53_zone" "main" {
+  name = var.domain_name
+}
+
+# SSL/TLS certificate for the domain and every subdomain (*.domain), such as
+# bankapp, jenkins, sonar and nexus. Free with ACM, renewed automatically.
+# Must be in the same region as the load balancer (eu-west-3).
+resource "aws_acm_certificate" "main" {
+  domain_name               = var.domain_name
+  subject_alternative_names = ["*.${var.domain_name}"]
+  validation_method         = "DNS"
+
+  # When the certificate is replaced, create the new one before deleting the
+  # old one, so the load balancer is never left without a certificate.
+  lifecycle {
+    create_before_destroy = true
+  }
+
+  tags = {
+    Name = "${var.project_name}-certificate"
+  }
+}
+
+# DNS records ACM asks for, to prove we own the domain.
+resource "aws_route53_record" "certificate_validation" {
+  for_each = {
+    for option in aws_acm_certificate.main.domain_validation_options : option.domain_name => {
+      name   = option.resource_record_name
+      type   = option.resource_record_type
+      record = option.resource_record_value
+    }
+  }
+
+  zone_id = data.aws_route53_zone.main.zone_id
+  name    = each.value.name
+  type    = each.value.type
+  records = [each.value.record]
+  ttl     = 300
+
+  # The domain and the wildcard ask for the same record, so the second one
+  # is allowed to overwrite the first instead of failing.
+  allow_overwrite = true
+}
+
+# Waits until ACM has checked the records and the certificate is Issued.
+resource "aws_acm_certificate_validation" "main" {
+  certificate_arn         = aws_acm_certificate.main.arn
+  validation_record_fqdns = [for record in aws_route53_record.certificate_validation : record.fqdn]
+}
