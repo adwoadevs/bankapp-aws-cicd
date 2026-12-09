@@ -840,6 +840,54 @@ resource "aws_lb" "main" {
   }
 }
 
+# What the load balancer serves: one entry per subdomain, with the server,
+# its port and the page used as a health check.
+locals {
+  alb_targets = {
+    bankapp = { instance = aws_instance.docker["prod"].id, port = 8080, health_path = "/actuator/health" }
+    stage   = { instance = aws_instance.docker["stage"].id, port = 8080, health_path = "/actuator/health" }
+    jenkins = { instance = aws_instance.jenkins.id, port = 8080, health_path = "/login" }
+    sonar   = { instance = aws_instance.sonarqube.id, port = 9000, health_path = "/api/system/status" }
+    nexus   = { instance = aws_instance.nexus.id, port = 8081, health_path = "/service/rest/v1/status" }
+  }
+}
+
+# One target group per subdomain, each with its own health check.
+resource "aws_lb_target_group" "main" {
+  for_each = local.alb_targets
+
+  name     = "${var.project_name}-${each.key}-tg"
+  port     = each.value.port
+  protocol = "HTTP"
+  vpc_id   = aws_vpc.main.id
+
+  # Wait 30 seconds (instead of 5 minutes) for open requests to finish when
+  # a server is removed, so deploys and destroys are quicker.
+  deregistration_delay = 30
+
+  health_check {
+    path                = each.value.health_path
+    matcher             = "200"
+    interval            = 30
+    timeout             = 5
+    healthy_threshold   = 2
+    unhealthy_threshold = 3
+  }
+
+  tags = {
+    Name = "${var.project_name}-${each.key}-tg"
+  }
+}
+
+# Puts each server into its target group.
+resource "aws_lb_target_group_attachment" "main" {
+  for_each = local.alb_targets
+
+  target_group_arn = aws_lb_target_group.main[each.key].arn
+  target_id        = each.value.instance
+  port             = each.value.port
+}
+
 # DNS and HTTPS: the hosted zone is created outside Terraform (so its
 # nameservers never change); Terraform only looks it up.
 data "aws_route53_zone" "main" {
