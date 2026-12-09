@@ -1,0 +1,95 @@
+---
+# Builds the BankApp Docker image on the Ansible server and pushes it to the
+# Nexus registry. Started by Jenkins through SSM Run Command, for example:
+#   ansible-playbook build-image.yml -e app_version=1.0.42 -e git_commit=<sha>
+# app_version: the jar version Jenkins uploaded to Nexus; also the image tag.
+# git_commit:  the app repo commit the jar was built from; the Dockerfile is
+#              taken from the same commit.
+- name: Build and push the BankApp image
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    app_repo_raw: "https://raw.githubusercontent.com/adwoadevs/Bankapp-Application-Repo/{{ git_commit }}"
+    jar_url: "http://{{ nexus_address }}:8081/repository/maven-releases/com/motivalogic/bankapp/{{ app_version }}/bankapp-{{ app_version }}.jar"
+    registry: "{{ nexus_address }}:8085"
+    image: "{{ registry }}/bankapp:{{ app_version }}"
+    build_dir: "/home/ec2-user/build/{{ app_version }}"
+    nexus_user: jenkins
+
+  tasks:
+    - name: Check the required inputs were given
+      ansible.builtin.assert:
+        that:
+          - app_version is defined
+          - git_commit is defined
+          - app_version != "latest"
+        fail_msg: "Run with -e app_version=<version> -e git_commit=<sha>. The tag 'latest' is not used."
+
+    - name: Read the Nexus jenkins password from Secrets Manager
+      ansible.builtin.command: >
+        /usr/local/bin/aws secretsmanager get-secret-value
+        --region eu-west-3
+        --secret-id bankapp/nexus/jenkins-password
+        --query SecretString --output text
+      register: nexus_password
+      changed_when: false
+      no_log: true
+
+    - name: Build, push and clean up
+      block:
+        - name: Create the build folder
+          ansible.builtin.file:
+            path: "{{ build_dir }}/target"
+            state: directory
+            mode: "0700"
+
+        - name: Download the Dockerfile and .dockerignore from the app repo
+          ansible.builtin.get_url:
+            url: "{{ app_repo_raw }}/{{ item }}"
+            dest: "{{ build_dir }}/{{ item }}"
+            mode: "0600"
+          loop:
+            - Dockerfile
+            - .dockerignore
+
+        - name: Download the jar from Nexus
+          ansible.builtin.get_url:
+            url: "{{ jar_url }}"
+            dest: "{{ build_dir }}/target/bankapp.jar"
+            url_username: "{{ nexus_user }}"
+            url_password: "{{ nexus_password.stdout }}"
+            force_basic_auth: true
+            mode: "0600"
+          no_log: true
+
+        - name: Log in to the Nexus registry
+          ansible.builtin.command:
+            cmd: "docker login {{ registry }} --username {{ nexus_user }} --password-stdin"
+            stdin: "{{ nexus_password.stdout }}"
+          no_log: true
+
+        - name: Build the image
+          ansible.builtin.command:
+            cmd: "docker build --tag {{ image }} {{ build_dir }}"
+
+        - name: Push the image to Nexus
+          ansible.builtin.command:
+            cmd: "docker push {{ image }}"
+
+      always:
+        - name: Log out of the Nexus registry
+          ansible.builtin.command:
+            cmd: "docker logout {{ registry }}"
+          failed_when: false
+
+        - name: Remove the local copy of the image
+          ansible.builtin.command:
+            cmd: "docker image rm {{ image }}"
+          failed_when: false
+
+        - name: Remove the build folder
+          ansible.builtin.file:
+            path: "{{ build_dir }}"
+            state: absent

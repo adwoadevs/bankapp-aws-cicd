@@ -1,6 +1,6 @@
 #!/bin/bash
 # Ansible server first-boot script: hardens SSH, installs the SSM agent,
-# Ansible and the AWS CLI, then creates the SSH key Ansible uses to log in
+# Ansible, Docker and the AWS CLI, then creates the SSH key Ansible uses to log in
 # to the Docker hosts and publishes its public half to Parameter Store.
 set -euxo pipefail
 
@@ -36,6 +36,38 @@ unzip -q awscliv2.zip
 ./aws/install
 rm -rf aws awscliv2.zip
 
+# Docker, used by the image playbook to build the BankApp image and push it
+# to the Nexus registry. podman and runc come with RHEL and conflict with Docker.
+dnf remove -y podman runc || true
+dnf install -y dnf-plugins-core
+dnf config-manager --add-repo https://download.docker.com/linux/rhel/docker-ce.repo
+dnf install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin
+
+# Docker settings:
+# - log rotation: at most 3 log files of 10 MB per container, so logs cannot fill the disk
+# - live-restore: containers keep running if the Docker service restarts
+# - no-new-privileges: processes in containers cannot gain extra privileges
+# - insecure-registries: the Nexus registry on 8085 is plain HTTP for now, so
+#   Docker has to be told to trust it. The address is filled in by Terraform.
+install -d -m 0755 /etc/docker
+cat > /etc/docker/daemon.json <<'EOF'
+{
+  "log-driver": "json-file",
+  "log-opts": {
+    "max-size": "10m",
+    "max-file": "3"
+  },
+  "live-restore": true,
+  "no-new-privileges": true,
+  "insecure-registries": ["${nexus_address}:8085"]
+}
+EOF
+
+# Start Docker now and on every boot. ec2-user is added to the docker group
+# because the image playbook runs as ec2-user and needs to build and push images.
+systemctl enable --now docker
+usermod -aG docker ec2-user
+
 # SSH key that Ansible uses to log in to the Docker hosts. It is created on
 # this server and the private key never leaves it. Skipped if it already exists.
 install -d -m 0700 -o ec2-user -g ec2-user /home/ec2-user/.ssh
@@ -50,3 +82,24 @@ fi
   --name "/bankapp/ansible/public-key" \
   --value "$(cat /home/ec2-user/.ssh/ansible_key.pub)" \
   --overwrite
+
+  # Ansible inventory: the Docker hosts to deploy to, and the Nexus address the
+# playbooks use. /etc/ansible/hosts is Ansible's default, so no -i is needed.
+# The addresses are filled in by Terraform.
+install -d -m 0755 /etc/ansible
+cat > /etc/ansible/hosts <<'EOF'
+[stage]
+${stage_address}
+
+[prod]
+${prod_address}
+
+[docker_hosts:children]
+stage
+prod
+
+[all:vars]
+nexus_address=${nexus_address}
+ansible_user=ec2-user
+ansible_ssh_private_key_file=/home/ec2-user/.ssh/ansible_key
+EOF

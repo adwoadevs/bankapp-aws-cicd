@@ -330,10 +330,10 @@ resource "aws_security_group" "docker" {
 }
 
 # Security group for Nexus: web UI and Maven repositories on 8081, Docker
-# registry on 8085. Only Jenkins, the Docker hosts and the bastion can connect.
+# registry on 8085. Only Jenkins, Ansible, the Docker hosts and the bastion can connect.
 resource "aws_security_group" "nexus" {
   name        = "${var.project_name}-nexus-sg"
-  description = "Nexus - UI and repositories from Jenkins, Docker hosts and bastion"
+  description = "Nexus - UI and repositories from Jenkins, Ansible, Docker hosts and bastion"
   vpc_id      = aws_vpc.main.id
 
   ingress {
@@ -349,15 +349,15 @@ resource "aws_security_group" "nexus" {
     from_port       = 8081
     to_port         = 8081
     protocol        = "tcp"
-    security_groups = [aws_security_group.jenkins.id, aws_security_group.docker.id, aws_security_group.bastion.id]
+    security_groups = [aws_security_group.jenkins.id, aws_security_group.docker.id, aws_security_group.bastion.id, aws_security_group.ansible.id]
   }
 
   ingress {
-    description     = "Docker registry (push from Jenkins, pull from Docker hosts)"
+    description     = "Docker registry (push from Ansible, pull from Docker hosts)"
     from_port       = 8085
     to_port         = 8085
     protocol        = "tcp"
-    security_groups = [aws_security_group.jenkins.id, aws_security_group.docker.id]
+    security_groups = [aws_security_group.docker.id, aws_security_group.ansible.id]
   }
 
   egress {
@@ -532,6 +532,23 @@ resource "aws_iam_role_policy" "ansible_public_key" {
   })
 }
 
+# Lets Ansible read the Nexus jenkins password, to log in and push images.
+resource "aws_iam_role_policy" "ansible_read_nexus_secret" {
+  name = "read-nexus-jenkins-secret"
+  role = aws_iam_role.ansible.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = data.aws_secretsmanager_secret.nexus["jenkins"].arn
+      }
+    ]
+  })
+}
+
 resource "aws_iam_instance_profile" "ansible" {
   name = "${var.project_name}-ansible-profile"
   role = aws_iam_role.ansible.name
@@ -558,7 +575,11 @@ resource "aws_instance" "ansible" {
     encrypted   = true
   }
 
-  user_data = file("${path.module}/user_data/ansible.sh")
+  user_data = templatefile("${path.module}/user_data/ansible.sh", {
+    nexus_address = aws_instance.nexus.private_ip
+    stage_address = aws_instance.docker["stage"].private_ip
+    prod_address  = aws_instance.docker["prod"].private_ip
+  })
 
   lifecycle {
     ignore_changes = [ami]
