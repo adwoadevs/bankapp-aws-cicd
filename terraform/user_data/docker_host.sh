@@ -33,6 +33,8 @@ dnf install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker
 # - log rotation: at most 3 log files of 10 MB per container, so logs cannot fill the disk
 # - live-restore: containers keep running if the Docker service restarts
 # - no-new-privileges: processes in containers cannot gain extra privileges
+# - insecure-registries: the Nexus registry on 8085 is plain HTTP for now, so
+#   Docker has to be told to trust it. The address is filled in by Terraform.
 install -d -m 0755 /etc/docker
 cat > /etc/docker/daemon.json <<'EOF'
 {
@@ -42,7 +44,8 @@ cat > /etc/docker/daemon.json <<'EOF'
     "max-file": "3"
   },
   "live-restore": true,
-  "no-new-privileges": true
+  "no-new-privileges": true,
+  "insecure-registries": ["${nexus_address}:8085"]
 }
 EOF
 
