@@ -968,6 +968,22 @@ resource "aws_lb_listener_rule" "main" {
   }
 }
 
+# DNS records: each subdomain points to the load balancer. Alias records are
+# free in Route 53 and follow the load balancer if its IP addresses change.
+resource "aws_route53_record" "alb" {
+  for_each = local.alb_targets
+
+  zone_id = data.aws_route53_zone.main.zone_id
+  name    = "${each.key}.${var.domain_name}"
+  type    = "A"
+
+  alias {
+    name                   = aws_lb.main.dns_name
+    zone_id                = aws_lb.main.zone_id
+    evaluate_target_health = true
+  }
+}
+
 # DNS and HTTPS: the hosted zone is created outside Terraform (so its
 # nameservers never change); Terraform only looks it up.
 data "aws_route53_zone" "main" {

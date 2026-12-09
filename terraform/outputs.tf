@@ -47,3 +47,8 @@ output "nexus_private_ip" {
   description = "Private IP address of the Nexus server"
   value       = aws_instance.nexus.private_ip
 }
+
+output "app_urls" {
+  description = "HTTPS addresses of the BankApp, stage and the tools"
+  value       = { for name, _ in local.alb_targets : name => "https://${name}.${var.domain_name}" }
+}
