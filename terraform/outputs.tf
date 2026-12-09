@@ -32,3 +32,8 @@ output "sonarqube_private_ip" {
   description = "Private IP address of the SonarQube server"
   value       = aws_instance.sonarqube.private_ip
 }
+
+output "ansible_private_ip" {
+  description = "Private IP address of the Ansible server"
+  value       = aws_instance.ansible.private_ip
+}

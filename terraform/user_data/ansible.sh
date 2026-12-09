@@ -1,0 +1,52 @@
+#!/bin/bash
+# Ansible server first-boot script: hardens SSH, installs the SSM agent,
+# Ansible and the AWS CLI, then creates the SSH key Ansible uses to log in
+# to the Docker hosts and publishes its public half to Parameter Store.
+set -euxo pipefail
+
+# Hostname, so the server is easy to recognise in the terminal prompt.
+hostnamectl set-hostname bankapp-ansible
+
+# Keep the hostname when cloud-init runs again.
+echo "preserve_hostname: true" > /etc/cloud/cloud.cfg.d/99_hostname.cfg
+
+# SSH: keys only, no root login, limit login attempts.
+cat > /etc/ssh/sshd_config.d/10-hardening.conf <<'EOF'
+PasswordAuthentication no
+PermitRootLogin no
+MaxAuthTries 3
+X11Forwarding no
+EOF
+systemctl reload sshd
+
+# AWS Systems Manager agent, for Session Manager and Run Command.
+dnf install -y https://s3.eu-west-3.amazonaws.com/amazon-ssm-eu-west-3/latest/linux_amd64/amazon-ssm-agent.rpm
+systemctl enable --now amazon-ssm-agent
+
+# Ansible (included in RHEL 9) and unzip (for the AWS CLI installer).
+dnf install -y ansible-core unzip
+
+# Ansible collection with the modules for managing Docker containers.
+runuser -u ec2-user -- ansible-galaxy collection install community.docker
+
+# AWS CLI v2, used below to publish the public key. RHEL does not include it.
+cd /tmp
+curl -fsSL -o awscliv2.zip https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip
+unzip -q awscliv2.zip
+./aws/install
+rm -rf aws awscliv2.zip
+
+# SSH key that Ansible uses to log in to the Docker hosts. It is created on
+# this server and the private key never leaves it. Skipped if it already exists.
+install -d -m 0700 -o ec2-user -g ec2-user /home/ec2-user/.ssh
+if [ ! -f /home/ec2-user/.ssh/ansible_key ]; then
+  runuser -u ec2-user -- ssh-keygen -t ed25519 -N "" -C "ansible@bankapp" -f /home/ec2-user/.ssh/ansible_key
+fi
+
+# Publish the public key. The Docker hosts read it and add it to their
+# authorized keys. The parameter is created by Terraform with the value "pending".
+/usr/local/bin/aws ssm put-parameter \
+  --region eu-west-3 \
+  --name "/bankapp/ansible/public-key" \
+  --value "$(cat /home/ec2-user/.ssh/ansible_key.pub)" \
+  --overwrite
