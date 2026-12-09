@@ -329,6 +329,50 @@ resource "aws_security_group" "docker" {
   }
 }
 
+# Security group for Nexus: web UI and Maven repositories on 8081, Docker
+# registry on 8085. Only Jenkins, the Docker hosts and the bastion can connect.
+resource "aws_security_group" "nexus" {
+  name        = "${var.project_name}-nexus-sg"
+  description = "Nexus - UI and repositories from Jenkins, Docker hosts and bastion"
+  vpc_id      = aws_vpc.main.id
+
+  ingress {
+    description     = "SSH from bastion"
+    from_port       = 22
+    to_port         = 22
+    protocol        = "tcp"
+    security_groups = [aws_security_group.bastion.id]
+  }
+
+  ingress {
+    description     = "Nexus web UI and Maven repositories"
+    from_port       = 8081
+    to_port         = 8081
+    protocol        = "tcp"
+    security_groups = [aws_security_group.jenkins.id, aws_security_group.docker.id, aws_security_group.bastion.id]
+  }
+
+  ingress {
+    description     = "Docker registry (push from Jenkins, pull from Docker hosts)"
+    from_port       = 8085
+    to_port         = 8085
+    protocol        = "tcp"
+    security_groups = [aws_security_group.jenkins.id, aws_security_group.docker.id]
+  }
+
+  egress {
+    description = "All outbound traffic"
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = {
+    Name = "${var.project_name}-nexus-sg"
+  }
+}
+
 # Bastion host: the only server reachable from the internet, used to
 # reach the private servers. SSH is limited to the admin IP.
 resource "aws_instance" "bastion" {
@@ -611,5 +655,94 @@ resource "aws_instance" "docker" {
   tags = {
     Name        = "${var.project_name}-${each.key}"
     Environment = each.key
+  }
+}
+
+# The three Nexus passwords. They are created outside Terraform so they stay
+# the same across rebuilds. This data source reads only each secret's details
+# (such as its ARN), never the password, so no password is stored in state.
+data "aws_secretsmanager_secret" "nexus" {
+  for_each = toset(["admin", "jenkins", "docker-pull"])
+  name     = "${var.project_name}/nexus/${each.key}-password"
+}
+
+# IAM role for the Nexus server: Session Manager access, plus permission to
+# read only the three Nexus secrets (least privilege).
+resource "aws_iam_role" "nexus" {
+  name = "${var.project_name}-nexus-role"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect    = "Allow"
+        Principal = { Service = "ec2.amazonaws.com" }
+        Action    = "sts:AssumeRole"
+      }
+    ]
+  })
+
+  tags = {
+    Name = "${var.project_name}-nexus-role"
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "nexus_ssm" {
+  role       = aws_iam_role.nexus.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+resource "aws_iam_role_policy" "nexus_read_secrets" {
+  name = "read-nexus-secrets"
+  role = aws_iam_role.nexus.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = [for secret in data.aws_secretsmanager_secret.nexus : secret.arn]
+      }
+    ]
+  })
+}
+
+resource "aws_iam_instance_profile" "nexus" {
+  name = "${var.project_name}-nexus-profile"
+  role = aws_iam_role.nexus.name
+}
+
+# Nexus server: stores build artifacts and Docker images. Runs Nexus in Docker
+# and configures itself on every boot. Private subnet, no public IP.
+resource "aws_instance" "nexus" {
+  ami                    = data.aws_ami.rhel.id
+  instance_type          = "t3.large"
+  subnet_id              = aws_subnet.private[1].id
+  vpc_security_group_ids = [aws_security_group.nexus.id]
+  key_name               = aws_key_pair.main.key_name
+  iam_instance_profile   = aws_iam_instance_profile.nexus.name
+
+  # Require IMDSv2 tokens for the instance metadata service.
+  metadata_options {
+    http_endpoint = "enabled"
+    http_tokens   = "required"
+  }
+
+  root_block_device {
+    volume_type = "gp3"
+    volume_size = 50
+    encrypted   = true
+  }
+
+  # file(), not templatefile(): the script uses ${...} for its own shell variables.
+  user_data = file("${path.module}/user_data/nexus.sh")
+
+  lifecycle {
+    ignore_changes = [ami]
+  }
+
+  tags = {
+    Name = "${var.project_name}-nexus"
   }
 }
