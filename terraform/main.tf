@@ -266,6 +266,33 @@ resource "aws_security_group" "sonarqube" {
   }
 }
 
+# Security group for Ansible: SSH from the bastion only.
+resource "aws_security_group" "ansible" {
+  name        = "${var.project_name}-ansible-sg"
+  description = "Ansible - SSH from bastion only"
+  vpc_id      = aws_vpc.main.id
+
+  ingress {
+    description     = "SSH from bastion"
+    from_port       = 22
+    to_port         = 22
+    protocol        = "tcp"
+    security_groups = [aws_security_group.bastion.id]
+  }
+
+  egress {
+    description = "All outbound traffic"
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = {
+    Name = "${var.project_name}-ansible-sg"
+  }
+}
+
 # Bastion host: the only server reachable from the internet, used to
 # reach the private servers. SSH is limited to the admin IP.
 resource "aws_instance" "bastion" {
@@ -360,5 +387,104 @@ resource "aws_instance" "sonarqube" {
 
   tags = {
     Name = "${var.project_name}-sonarqube"
+  }
+}
+
+# Holds the Ansible server's public SSH key. The Ansible server writes its key
+# here at first boot; the Docker hosts read it and allow it to log in.
+# Terraform creates it with a placeholder so it is removed on destroy and a key
+# from a previous session is never reused.
+resource "aws_ssm_parameter" "ansible_public_key" {
+  name        = "/${var.project_name}/ansible/public-key"
+  description = "Public SSH key of the Ansible server, read by the Docker hosts"
+  type        = "String"
+  value       = "pending"
+
+  # The Ansible server replaces the value at boot; Terraform must not change it back.
+  lifecycle {
+    ignore_changes = [value]
+  }
+
+  tags = {
+    Name = "${var.project_name}-ansible-public-key"
+  }
+}
+
+# IAM role for the Ansible server: Session Manager access, plus permission to
+# write its public key to the one Parameter Store entry above (least privilege).
+resource "aws_iam_role" "ansible" {
+  name = "${var.project_name}-ansible-role"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect    = "Allow"
+        Principal = { Service = "ec2.amazonaws.com" }
+        Action    = "sts:AssumeRole"
+      }
+    ]
+  })
+
+  tags = {
+    Name = "${var.project_name}-ansible-role"
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "ansible_ssm" {
+  role       = aws_iam_role.ansible.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+resource "aws_iam_role_policy" "ansible_public_key" {
+  name = "write-ansible-public-key"
+  role = aws_iam_role.ansible.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "ssm:PutParameter"
+        Resource = aws_ssm_parameter.ansible_public_key.arn
+      }
+    ]
+  })
+}
+
+resource "aws_iam_instance_profile" "ansible" {
+  name = "${var.project_name}-ansible-profile"
+  role = aws_iam_role.ansible.name
+}
+
+# Ansible server: configures the Docker hosts and deploys the BankApp
+# containers. Private subnet, no public IP; uses its own IAM role.
+resource "aws_instance" "ansible" {
+  ami                    = data.aws_ami.rhel.id
+  instance_type          = "t3.micro"
+  subnet_id              = aws_subnet.private[0].id
+  vpc_security_group_ids = [aws_security_group.ansible.id]
+  key_name               = aws_key_pair.main.key_name
+  iam_instance_profile   = aws_iam_instance_profile.ansible.name
+
+  # Require IMDSv2 tokens for the instance metadata service.
+  metadata_options {
+    http_endpoint = "enabled"
+    http_tokens   = "required"
+  }
+
+  root_block_device {
+    volume_type = "gp3"
+    encrypted   = true
+  }
+
+  user_data = file("${path.module}/user_data/ansible.sh")
+
+  lifecycle {
+    ignore_changes = [ami]
+  }
+
+  tags = {
+    Name = "${var.project_name}-ansible"
   }
 }
