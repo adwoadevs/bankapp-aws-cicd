@@ -203,11 +203,11 @@ resource "aws_security_group" "jenkins" {
   }
 
   ingress {
-    description     = "Jenkins web UI from bastion (SSH tunnel)"
+    description     = "Jenkins web UI from the load balancer and bastion (SSH tunnel)"
     from_port       = 8080
     to_port         = 8080
     protocol        = "tcp"
-    security_groups = [aws_security_group.bastion.id]
+    security_groups = [aws_security_group.bastion.id, aws_security_group.alb.id]
   }
 
   ingress {
@@ -246,11 +246,11 @@ resource "aws_security_group" "sonarqube" {
   }
 
   ingress {
-    description     = "SonarQube web UI and API from Jenkins and bastion"
+    description     = "SonarQube web UI and API from Jenkins, the load balancer, and bastion"
     from_port       = 9000
     to_port         = 9000
     protocol        = "tcp"
-    security_groups = [aws_security_group.jenkins.id, aws_security_group.bastion.id]
+    security_groups = [aws_security_group.jenkins.id, aws_security_group.bastion.id, aws_security_group.alb.id]
   }
 
   egress {
@@ -309,11 +309,11 @@ resource "aws_security_group" "docker" {
   }
 
   ingress {
-    description     = "BankApp from bastion (testing through an SSH tunnel)"
+    description     = "BankApp from the load balancer and bastion (SSH tunnel)"
     from_port       = 8080
     to_port         = 8080
     protocol        = "tcp"
-    security_groups = [aws_security_group.bastion.id]
+    security_groups = [aws_security_group.bastion.id, aws_security_group.alb.id]
   }
 
   egress {
@@ -349,7 +349,7 @@ resource "aws_security_group" "nexus" {
     from_port       = 8081
     to_port         = 8081
     protocol        = "tcp"
-    security_groups = [aws_security_group.jenkins.id, aws_security_group.docker.id, aws_security_group.bastion.id, aws_security_group.ansible.id]
+    security_groups = [aws_security_group.jenkins.id, aws_security_group.docker.id, aws_security_group.bastion.id, aws_security_group.ansible.id, aws_security_group.alb.id]
   }
 
   ingress {
@@ -370,6 +370,43 @@ resource "aws_security_group" "nexus" {
 
   tags = {
     Name = "${var.project_name}-nexus-sg"
+  }
+}
+
+# Security group for the load balancer: HTTPS and HTTP from anywhere, because
+# the BankApp is public. Access to stage and the tools is limited to approved
+# IPs by the listener rules, not here.
+resource "aws_security_group" "alb" {
+  name        = "${var.project_name}-alb-sg"
+  description = "Load balancer - HTTP and HTTPS from the internet"
+  vpc_id      = aws_vpc.main.id
+
+  ingress {
+    description = "HTTPS from the internet"
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  ingress {
+    description = "HTTP from the internet (redirected to HTTPS)"
+    from_port   = 80
+    to_port     = 80
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  egress {
+    description = "To the servers inside the VPC"
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = [var.vpc_cidr]
+  }
+
+  tags = {
+    Name = "${var.project_name}-alb-sg"
   }
 }
 
@@ -784,4 +821,217 @@ resource "aws_instance" "nexus" {
   tags = {
     Name = "${var.project_name}-nexus"
   }
+}
+
+# Application load balancer: the single public entry point for the BankApp
+# and the tools. It sits in both public subnets; the servers stay private.
+resource "aws_lb" "main" {
+  name               = "${var.project_name}-alb"
+  load_balancer_type = "application"
+  internal           = false
+  subnets            = aws_subnet.public[*].id
+  security_groups    = [aws_security_group.alb.id]
+
+  # Drop requests with malformed headers instead of passing them on.
+  drop_invalid_header_fields = true
+
+  tags = {
+    Name = "${var.project_name}-alb"
+  }
+}
+
+# What the load balancer serves: one entry per subdomain, with the server,
+# its port and the page used as a health check.
+locals {
+  alb_targets = {
+    bankapp = { instance = aws_instance.docker["prod"].id, port = 8080, health_path = "/actuator/health" }
+    stage   = { instance = aws_instance.docker["stage"].id, port = 8080, health_path = "/actuator/health" }
+    jenkins = { instance = aws_instance.jenkins.id, port = 8080, health_path = "/login" }
+    sonar   = { instance = aws_instance.sonarqube.id, port = 9000, health_path = "/api/system/status" }
+    nexus   = { instance = aws_instance.nexus.id, port = 8081, health_path = "/service/rest/v1/status" }
+  }
+}
+
+# One target group per subdomain, each with its own health check.
+resource "aws_lb_target_group" "main" {
+  for_each = local.alb_targets
+
+  name     = "${var.project_name}-${each.key}-tg"
+  port     = each.value.port
+  protocol = "HTTP"
+  vpc_id   = aws_vpc.main.id
+
+  # Wait 30 seconds (instead of 5 minutes) for open requests to finish when
+  # a server is removed, so deploys and destroys are quicker.
+  deregistration_delay = 30
+
+  health_check {
+    path                = each.value.health_path
+    matcher             = "200"
+    interval            = 30
+    timeout             = 5
+    healthy_threshold   = 2
+    unhealthy_threshold = 3
+  }
+
+  tags = {
+    Name = "${var.project_name}-${each.key}-tg"
+  }
+}
+
+# Puts each server into its target group.
+resource "aws_lb_target_group_attachment" "main" {
+  for_each = local.alb_targets
+
+  target_group_arn = aws_lb_target_group.main[each.key].arn
+  target_id        = each.value.instance
+  port             = each.value.port
+}
+
+# Who may use each subdomain. The BankApp is public; stage and the tools only
+# accept the admin IP. Stage also accepts the NAT gateway's IP, so the
+# pipeline (Jenkins, in a private subnet) can test stage through its URL.
+locals {
+  alb_allowed_ips = {
+    stage   = [var.admin_cidr, "${aws_eip.nat.public_ip}/32"]
+    jenkins = [var.admin_cidr]
+    sonar   = [var.admin_cidr]
+    nexus   = [var.admin_cidr]
+  }
+}
+
+# HTTP listener: sends every request to HTTPS.
+resource "aws_lb_listener" "http" {
+  load_balancer_arn = aws_lb.main.arn
+  port              = 80
+  protocol          = "HTTP"
+
+  default_action {
+    type = "redirect"
+
+    redirect {
+      protocol    = "HTTPS"
+      port        = "443"
+      status_code = "HTTP_301"
+    }
+  }
+}
+
+# HTTPS listener with the ACM certificate. Uses the validated certificate,
+# so Terraform waits until it is Issued. TLS 1.2 and 1.3 only.
+resource "aws_lb_listener" "https" {
+  load_balancer_arn = aws_lb.main.arn
+  port              = 443
+  protocol          = "HTTPS"
+  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+  certificate_arn   = aws_acm_certificate_validation.main.certificate_arn
+
+  # Any name without a rule below gets a plain 404.
+  default_action {
+    type = "fixed-response"
+
+    fixed_response {
+      content_type = "text/plain"
+      message_body = "Not found"
+      status_code  = "404"
+    }
+  }
+}
+
+# One rule per subdomain: match the name, and for stage and the tools also
+# the visitor's IP, then forward to that target group.
+resource "aws_lb_listener_rule" "main" {
+  for_each = local.alb_targets
+
+  listener_arn = aws_lb_listener.https.arn
+  priority     = index(keys(local.alb_targets), each.key) + 1
+
+  condition {
+    host_header {
+      values = ["${each.key}.${var.domain_name}"]
+    }
+  }
+
+  # Only added for names listed in alb_allowed_ips.
+  dynamic "condition" {
+    for_each = contains(keys(local.alb_allowed_ips), each.key) ? [1] : []
+    content {
+      source_ip {
+        values = local.alb_allowed_ips[each.key]
+      }
+    }
+  }
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.main[each.key].arn
+  }
+}
+
+# DNS records: each subdomain points to the load balancer. Alias records are
+# free in Route 53 and follow the load balancer if its IP addresses change.
+resource "aws_route53_record" "alb" {
+  for_each = local.alb_targets
+
+  zone_id = data.aws_route53_zone.main.zone_id
+  name    = "${each.key}.${var.domain_name}"
+  type    = "A"
+
+  alias {
+    name                   = aws_lb.main.dns_name
+    zone_id                = aws_lb.main.zone_id
+    evaluate_target_health = true
+  }
+}
+
+# DNS and HTTPS: the hosted zone is created outside Terraform (so its
+# nameservers never change); Terraform only looks it up.
+data "aws_route53_zone" "main" {
+  name = var.domain_name
+}
+
+# SSL/TLS certificate for the domain and every subdomain (*.domain), such as
+# bankapp, jenkins, sonar and nexus. Free with ACM, renewed automatically.
+# Must be in the same region as the load balancer (eu-west-3).
+resource "aws_acm_certificate" "main" {
+  domain_name               = var.domain_name
+  subject_alternative_names = ["*.${var.domain_name}"]
+  validation_method         = "DNS"
+
+  # When the certificate is replaced, create the new one before deleting the
+  # old one, so the load balancer is never left without a certificate.
+  lifecycle {
+    create_before_destroy = true
+  }
+
+  tags = {
+    Name = "${var.project_name}-certificate"
+  }
+}
+
+# DNS records ACM asks for, to prove we own the domain.
+resource "aws_route53_record" "certificate_validation" {
+  for_each = {
+    for option in aws_acm_certificate.main.domain_validation_options : option.domain_name => {
+      name   = option.resource_record_name
+      type   = option.resource_record_type
+      record = option.resource_record_value
+    }
+  }
+
+  zone_id = data.aws_route53_zone.main.zone_id
+  name    = each.value.name
+  type    = each.value.type
+  records = [each.value.record]
+  ttl     = 300
+
+  # The domain and the wildcard ask for the same record, so the second one
+  # is allowed to overwrite the first instead of failing.
+  allow_overwrite = true
+}
+
+# Waits until ACM has checked the records and the certificate is Issued.
+resource "aws_acm_certificate_validation" "main" {
+  certificate_arn         = aws_acm_certificate.main.arn
+  validation_record_fqdns = [for record in aws_route53_record.certificate_validation : record.fqdn]
 }

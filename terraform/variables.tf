@@ -32,3 +32,9 @@ variable "admin_cidr" {
   description = "IP range allowed to SSH to the bastion host"
   type        = string
 }
+
+variable "domain_name" {
+  description = "Domain for the project. The Route 53 hosted zone for it is created outside Terraform."
+  type        = string
+  default     = "elidevops.xyz"
+}
