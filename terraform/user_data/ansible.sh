@@ -82,3 +82,24 @@ fi
   --name "/bankapp/ansible/public-key" \
   --value "$(cat /home/ec2-user/.ssh/ansible_key.pub)" \
   --overwrite
+
+  # Ansible inventory: the Docker hosts to deploy to, and the Nexus address the
+# playbooks use. /etc/ansible/hosts is Ansible's default, so no -i is needed.
+# The addresses are filled in by Terraform.
+install -d -m 0755 /etc/ansible
+cat > /etc/ansible/hosts <<'EOF'
+[stage]
+${stage_address}
+
+[prod]
+${prod_address}
+
+[docker_hosts:children]
+stage
+prod
+
+[all:vars]
+nexus_address=${nexus_address}
+ansible_user=ec2-user
+ansible_ssh_private_key_file=/home/ec2-user/.ssh/ansible_key
+EOF

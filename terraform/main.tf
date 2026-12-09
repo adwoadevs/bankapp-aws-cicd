@@ -577,6 +577,8 @@ resource "aws_instance" "ansible" {
 
   user_data = templatefile("${path.module}/user_data/ansible.sh", {
     nexus_address = aws_instance.nexus.private_ip
+    stage_address = aws_instance.docker["stage"].private_ip
+    prod_address  = aws_instance.docker["prod"].private_ip
   })
 
   lifecycle {
