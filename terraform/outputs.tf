@@ -17,3 +17,8 @@ output "nat_gateway_public_ip" {
   description = "Public IP address the private servers use to reach the internet"
   value       = aws_eip.nat.public_ip
 }
+
+output "bastion_public_ip" {
+  description = "Public IP address of the bastion host"
+  value       = aws_instance.bastion.public_ip
+}
