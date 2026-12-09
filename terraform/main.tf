@@ -203,11 +203,11 @@ resource "aws_security_group" "jenkins" {
   }
 
   ingress {
-    description     = "Jenkins web UI from bastion (SSH tunnel)"
+    description     = "Jenkins web UI from the load balancer and bastion (SSH tunnel)"
     from_port       = 8080
     to_port         = 8080
     protocol        = "tcp"
-    security_groups = [aws_security_group.bastion.id]
+    security_groups = [aws_security_group.bastion.id, aws_security_group.alb.id]
   }
 
   ingress {
@@ -246,11 +246,11 @@ resource "aws_security_group" "sonarqube" {
   }
 
   ingress {
-    description     = "SonarQube web UI and API from Jenkins and bastion"
+    description     = "SonarQube web UI and API from Jenkins, the load balancer, and bastion"
     from_port       = 9000
     to_port         = 9000
     protocol        = "tcp"
-    security_groups = [aws_security_group.jenkins.id, aws_security_group.bastion.id]
+    security_groups = [aws_security_group.jenkins.id, aws_security_group.bastion.id, aws_security_group.alb.id]
   }
 
   egress {
@@ -309,11 +309,11 @@ resource "aws_security_group" "docker" {
   }
 
   ingress {
-    description     = "BankApp from bastion (testing through an SSH tunnel)"
+    description     = "BankApp from the load balancer and bastion (SSH tunnel)"
     from_port       = 8080
     to_port         = 8080
     protocol        = "tcp"
-    security_groups = [aws_security_group.bastion.id]
+    security_groups = [aws_security_group.bastion.id, aws_security_group.alb.id]
   }
 
   egress {
@@ -349,7 +349,7 @@ resource "aws_security_group" "nexus" {
     from_port       = 8081
     to_port         = 8081
     protocol        = "tcp"
-    security_groups = [aws_security_group.jenkins.id, aws_security_group.docker.id, aws_security_group.bastion.id, aws_security_group.ansible.id]
+    security_groups = [aws_security_group.jenkins.id, aws_security_group.docker.id, aws_security_group.bastion.id, aws_security_group.ansible.id, aws_security_group.alb.id]
   }
 
   ingress {
@@ -370,6 +370,43 @@ resource "aws_security_group" "nexus" {
 
   tags = {
     Name = "${var.project_name}-nexus-sg"
+  }
+}
+
+# Security group for the load balancer: HTTPS and HTTP from anywhere, because
+# the BankApp is public. Access to stage and the tools is limited to approved
+# IPs by the listener rules, not here.
+resource "aws_security_group" "alb" {
+  name        = "${var.project_name}-alb-sg"
+  description = "Load balancer - HTTP and HTTPS from the internet"
+  vpc_id      = aws_vpc.main.id
+
+  ingress {
+    description = "HTTPS from the internet"
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  ingress {
+    description = "HTTP from the internet (redirected to HTTPS)"
+    from_port   = 80
+    to_port     = 80
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  egress {
+    description = "To the servers inside the VPC"
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = [var.vpc_cidr]
+  }
+
+  tags = {
+    Name = "${var.project_name}-alb-sg"
   }
 }
 
@@ -783,6 +820,23 @@ resource "aws_instance" "nexus" {
 
   tags = {
     Name = "${var.project_name}-nexus"
+  }
+}
+
+# Application load balancer: the single public entry point for the BankApp
+# and the tools. It sits in both public subnets; the servers stay private.
+resource "aws_lb" "main" {
+  name               = "${var.project_name}-alb"
+  load_balancer_type = "application"
+  internal           = false
+  subnets            = aws_subnet.public[*].id
+  security_groups    = [aws_security_group.alb.id]
+
+  # Drop requests with malformed headers instead of passing them on.
+  drop_invalid_header_fields = true
+
+  tags = {
+    Name = "${var.project_name}-alb"
   }
 }
 
