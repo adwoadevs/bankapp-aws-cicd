@@ -42,3 +42,8 @@ output "docker_host_private_ips" {
   description = "Private IP addresses of the Docker hosts, by environment"
   value       = { for env, host in aws_instance.docker : env => host.private_ip }
 }
+
+output "nexus_private_ip" {
+  description = "Private IP address of the Nexus server"
+  value       = aws_instance.nexus.private_ip
+}
