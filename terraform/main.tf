@@ -888,6 +888,86 @@ resource "aws_lb_target_group_attachment" "main" {
   port             = each.value.port
 }
 
+# Who may use each subdomain. The BankApp is public; stage and the tools only
+# accept the admin IP. Stage also accepts the NAT gateway's IP, so the
+# pipeline (Jenkins, in a private subnet) can test stage through its URL.
+locals {
+  alb_allowed_ips = {
+    stage   = [var.admin_cidr, "${aws_eip.nat.public_ip}/32"]
+    jenkins = [var.admin_cidr]
+    sonar   = [var.admin_cidr]
+    nexus   = [var.admin_cidr]
+  }
+}
+
+# HTTP listener: sends every request to HTTPS.
+resource "aws_lb_listener" "http" {
+  load_balancer_arn = aws_lb.main.arn
+  port              = 80
+  protocol          = "HTTP"
+
+  default_action {
+    type = "redirect"
+
+    redirect {
+      protocol    = "HTTPS"
+      port        = "443"
+      status_code = "HTTP_301"
+    }
+  }
+}
+
+# HTTPS listener with the ACM certificate. Uses the validated certificate,
+# so Terraform waits until it is Issued. TLS 1.2 and 1.3 only.
+resource "aws_lb_listener" "https" {
+  load_balancer_arn = aws_lb.main.arn
+  port              = 443
+  protocol          = "HTTPS"
+  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+  certificate_arn   = aws_acm_certificate_validation.main.certificate_arn
+
+  # Any name without a rule below gets a plain 404.
+  default_action {
+    type = "fixed-response"
+
+    fixed_response {
+      content_type = "text/plain"
+      message_body = "Not found"
+      status_code  = "404"
+    }
+  }
+}
+
+# One rule per subdomain: match the name, and for stage and the tools also
+# the visitor's IP, then forward to that target group.
+resource "aws_lb_listener_rule" "main" {
+  for_each = local.alb_targets
+
+  listener_arn = aws_lb_listener.https.arn
+  priority     = index(keys(local.alb_targets), each.key) + 1
+
+  condition {
+    host_header {
+      values = ["${each.key}.${var.domain_name}"]
+    }
+  }
+
+  # Only added for names listed in alb_allowed_ips.
+  dynamic "condition" {
+    for_each = contains(keys(local.alb_allowed_ips), each.key) ? [1] : []
+    content {
+      source_ip {
+        values = local.alb_allowed_ips[each.key]
+      }
+    }
+  }
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.main[each.key].arn
+  }
+}
+
 # DNS and HTTPS: the hosted zone is created outside Terraform (so its
 # nameservers never change); Terraform only looks it up.
 data "aws_route53_zone" "main" {
