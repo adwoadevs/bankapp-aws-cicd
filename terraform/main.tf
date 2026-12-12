@@ -414,7 +414,7 @@ resource "aws_security_group" "alb" {
 # reach the private servers. SSH is limited to the admin IP.
 resource "aws_instance" "bastion" {
   ami                         = data.aws_ami.rhel.id
-  instance_type               = "t3.micro"
+  instance_type               = "t3.small"
   subnet_id                   = aws_subnet.public[0].id
   vpc_security_group_ids      = [aws_security_group.bastion.id]
   key_name                    = aws_key_pair.main.key_name
@@ -595,7 +595,7 @@ resource "aws_iam_instance_profile" "ansible" {
 # containers. Private subnet, no public IP; uses its own IAM role.
 resource "aws_instance" "ansible" {
   ami                    = data.aws_ami.rhel.id
-  instance_type          = "t3.micro"
+  instance_type          = "t3.small"
   subnet_id              = aws_subnet.private[0].id
   vpc_security_group_ids = [aws_security_group.ansible.id]
   key_name               = aws_key_pair.main.key_name
