@@ -441,6 +441,64 @@ resource "aws_instance" "bastion" {
   }
 }
 
+# IAM role for Jenkins: Session Manager access, plus permission to run
+# commands on the Ansible server only (SSM Run Command), so the pipeline can
+# start the Ansible playbooks without any SSH key on Jenkins.
+resource "aws_iam_role" "jenkins" {
+  name = "${var.project_name}-jenkins-role"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect    = "Allow"
+        Principal = { Service = "ec2.amazonaws.com" }
+        Action    = "sts:AssumeRole"
+      }
+    ]
+  })
+
+  tags = {
+    Name = "${var.project_name}-jenkins-role"
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "jenkins_ssm" {
+  role       = aws_iam_role.jenkins.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+resource "aws_iam_role_policy" "jenkins_run_ansible" {
+  name = "run-commands-on-ansible"
+  role = aws_iam_role.jenkins.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        # Send a shell command, but only to the Ansible server.
+        Effect = "Allow"
+        Action = "ssm:SendCommand"
+        Resource = [
+          aws_instance.ansible.arn,
+          "arn:aws:ssm:*::document/AWS-RunShellScript"
+        ]
+      },
+      {
+        # Read back the result and output of the command it sent.
+        Effect   = "Allow"
+        Action   = ["ssm:GetCommandInvocation", "ssm:ListCommandInvocations"]
+        Resource = "*"
+      }
+    ]
+  })
+}
+
+resource "aws_iam_instance_profile" "jenkins" {
+  name = "${var.project_name}-jenkins-profile"
+  role = aws_iam_role.jenkins.name
+}
+
 # Jenkins server: runs the CI/CD pipeline. Private subnet, no public IP;
 # reached through the bastion or Session Manager.
 resource "aws_instance" "jenkins" {
@@ -449,7 +507,7 @@ resource "aws_instance" "jenkins" {
   subnet_id              = aws_subnet.private[0].id
   vpc_security_group_ids = [aws_security_group.jenkins.id]
   key_name               = aws_key_pair.main.key_name
-  iam_instance_profile   = aws_iam_instance_profile.ec2.name
+  iam_instance_profile   = aws_iam_instance_profile.jenkins.name
 
   # Require IMDSv2 tokens for the instance metadata service.
   metadata_options {
