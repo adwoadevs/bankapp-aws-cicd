@@ -74,6 +74,21 @@
           ansible.builtin.command:
             cmd: "docker build --tag {{ image }} {{ build_dir }}"
 
+        - name: Scan the image with Trivy (report HIGH and CRITICAL)
+          ansible.builtin.command:
+            cmd: "trivy image --scanners vuln --severity HIGH,CRITICAL --no-progress {{ image }}"
+          register: trivy_report
+          changed_when: false
+
+        - name: Show the Trivy report
+          ansible.builtin.debug:
+            var: trivy_report.stdout_lines
+
+        - name: Fail on CRITICAL vulnerabilities that have a fix available
+          ansible.builtin.command:
+            cmd: "trivy image --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 --no-progress --quiet {{ image }}"
+          changed_when: false
+
         - name: Push the image to Nexus
           ansible.builtin.command:
             cmd: "docker push {{ image }}"

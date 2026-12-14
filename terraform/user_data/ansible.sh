@@ -30,6 +30,19 @@ dnf install -y ansible-core unzip git
 # Ansible collection with the modules for managing Docker containers.
 runuser -u ec2-user -- ansible-galaxy collection install community.docker
 
+# Trivy, used by the image playbook to scan the BankApp image for known
+# vulnerabilities before it is pushed. Installed from Aqua Security's signed
+# package repository.
+cat > /etc/yum.repos.d/trivy.repo <<'EOF'
+[trivy]
+name=Trivy repository
+baseurl=https://aquasecurity.github.io/trivy-repo/rpm/releases/$basearch/
+gpgcheck=1
+enabled=1
+gpgkey=https://aquasecurity.github.io/trivy-repo/rpm/public.key
+EOF
+dnf install -y trivy
+
 # AWS CLI v2, used below to publish the public key. RHEL does not include it.
 cd /tmp
 curl -fsSL -o awscliv2.zip https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip
