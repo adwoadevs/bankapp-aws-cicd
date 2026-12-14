@@ -521,7 +521,10 @@ resource "aws_instance" "jenkins" {
     encrypted   = true
   }
 
-  user_data = file("${path.module}/user_data/jenkins.sh")
+  user_data = templatefile("${path.module}/user_data/jenkins.sh", {
+    nexus_address     = aws_instance.nexus.private_ip
+    sonarqube_address = aws_instance.sonarqube.private_ip
+  })
 
   lifecycle {
     ignore_changes = [ami]
