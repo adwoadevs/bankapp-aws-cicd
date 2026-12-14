@@ -23,8 +23,9 @@ systemctl reload sshd
 dnf install -y https://s3.eu-west-3.amazonaws.com/amazon-ssm-eu-west-3/latest/linux_amd64/amazon-ssm-agent.rpm
 systemctl enable --now amazon-ssm-agent
 
-# Ansible (included in RHEL 9) and unzip (for the AWS CLI installer).
-dnf install -y ansible-core unzip
+# Ansible (included in RHEL 9), unzip (for the AWS CLI installer) and Git
+# (to download the playbooks).
+dnf install -y ansible-core unzip git
 
 # Ansible collection with the modules for managing Docker containers.
 runuser -u ec2-user -- ansible-galaxy collection install community.docker
@@ -83,7 +84,7 @@ fi
   --value "$(cat /home/ec2-user/.ssh/ansible_key.pub)" \
   --overwrite
 
-  # Ansible inventory: the Docker hosts to deploy to, and the Nexus address the
+# Ansible inventory: the Docker hosts to deploy to, and the Nexus address the
 # playbooks use. /etc/ansible/hosts is Ansible's default, so no -i is needed.
 # The addresses are filled in by Terraform.
 install -d -m 0755 /etc/ansible
@@ -104,3 +105,9 @@ ansible_user=ec2-user
 ansible_ssh_private_key_file=/home/ec2-user/.ssh/ansible_key
 ansible_ssh_common_args='-o StrictHostKeyChecking=accept-new'
 EOF
+
+
+# The playbooks, from the infrastructure repo on GitHub (public, read-only).
+# The pipeline runs git pull before each playbook, so the latest version on
+# main is always used without rebuilding this server.
+runuser -u ec2-user -- git clone https://github.com/adwoadevs/bankapp-aws-cicd.git /home/ec2-user/bankapp-aws-cicd
