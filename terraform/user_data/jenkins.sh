@@ -35,14 +35,16 @@ dnf install -y jenkins
 
 # Jenkins service settings:
 # - run Jenkins itself on Java 21, so installing Java 17 does not change it
-# - NEXUS_URL and SONAR_URL: private addresses of Nexus and SonarQube, filled
-#   in by Terraform. Pipelines read them as environment variables.
+# - NEXUS_URL and SONAR_URL: private addresses of Nexus and SonarQube, and
+#   ANSIBLE_INSTANCE_ID: the server the pipeline sends Ansible commands to.
+#   Filled in by Terraform. Pipelines read them as environment variables.
 mkdir -p /etc/systemd/system/jenkins.service.d
 cat > /etc/systemd/system/jenkins.service.d/override.conf <<'EOF'
 [Service]
 Environment="JENKINS_JAVA_CMD=/usr/lib/jvm/jre-21-openjdk/bin/java"
 Environment="NEXUS_URL=http://${nexus_address}:8081"
 Environment="SONAR_URL=http://${sonarqube_address}:9000"
+Environment="ANSIBLE_INSTANCE_ID=${ansible_instance_id}"
 EOF
 
 # Apache Maven, used by the pipeline to build, test and publish the BankApp.

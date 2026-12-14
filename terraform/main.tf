@@ -522,8 +522,9 @@ resource "aws_instance" "jenkins" {
   }
 
   user_data = templatefile("${path.module}/user_data/jenkins.sh", {
-    nexus_address     = aws_instance.nexus.private_ip
-    sonarqube_address = aws_instance.sonarqube.private_ip
+    nexus_address       = aws_instance.nexus.private_ip
+    sonarqube_address   = aws_instance.sonarqube.private_ip
+    ansible_instance_id = aws_instance.ansible.id
   })
 
   lifecycle {
