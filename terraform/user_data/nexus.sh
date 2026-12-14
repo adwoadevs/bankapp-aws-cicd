@@ -90,9 +90,11 @@ trap 'rm -f "$OUT"' EXIT
 
 log() { echo "$(date -u '+%Y-%m-%dT%H:%M:%SZ') $*"; }
 
+# Read a secret. tr removes any carriage return or newline at the end, which
+# a secret saved from Windows can carry and which Nexus rejects in a password.
 get_secret() {
   /usr/local/bin/aws secretsmanager get-secret-value --region "$REGION" \
-    --secret-id "$1" --query SecretString --output text
+    --secret-id "$1" --query SecretString --output text | tr -d '\r\n'
 }
 
 # curl as a given user. The username and password are passed through a
