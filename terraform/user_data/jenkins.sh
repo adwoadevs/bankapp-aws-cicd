@@ -66,5 +66,16 @@ unzip -q awscliv2.zip
 ./aws/install
 rm -rf aws awscliv2.zip
 
+# gitleaks, used by the pipeline to scan the app repo's history for committed
+# secrets (passwords, keys, tokens). The download is checked against the
+# published SHA-256 checksum before use.
+GITLEAKS_URL="https://github.com/gitleaks/gitleaks/releases/download/v8.21.2"
+cd /tmp
+curl -fsSL -o gitleaks_8.21.2_linux_x64.tar.gz "$GITLEAKS_URL/gitleaks_8.21.2_linux_x64.tar.gz"
+curl -fsSL -o gitleaks_checksums.txt "$GITLEAKS_URL/gitleaks_8.21.2_checksums.txt"
+grep " gitleaks_8.21.2_linux_x64.tar.gz$" gitleaks_checksums.txt | sha256sum -c -
+tar -xzf gitleaks_8.21.2_linux_x64.tar.gz -C /usr/local/bin gitleaks
+rm -f gitleaks_8.21.2_linux_x64.tar.gz gitleaks_checksums.txt
+
 systemctl daemon-reload
 systemctl enable --now jenkins
