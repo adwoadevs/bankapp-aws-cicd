@@ -70,8 +70,11 @@
           - --host={{ db_address }}
           - --user={{ master.username }}
           - --ssl-mode=REQUIRED
+          - --batch
+          - --skip-column-names
           - bankapp
         stdin: |
+          SELECT COUNT(*) FROM mysql.user WHERE user IN ('bankapp_app', 'bankapp_migrate');
           CREATE USER IF NOT EXISTS 'bankapp_app'@'%' IDENTIFIED BY '{{ app_password }}' REQUIRE SSL;
           ALTER USER 'bankapp_app'@'%' IDENTIFIED BY '{{ app_password }}' REQUIRE SSL;
           GRANT SELECT, INSERT, UPDATE, DELETE ON bankapp.* TO 'bankapp_app'@'%';
@@ -86,5 +89,9 @@
         master: "{{ db_secrets.results[0].stdout | from_json }}"
         app_password: "{{ db_secrets.results[1].stdout }}"
         migrate_password: "{{ db_secrets.results[2].stdout }}"
-      changed_when: true
+      register: db_users
+      # Changed only when a user had to be created. The first output line is
+      # how many of the two users already existed before this run.
+      changed_when: db_users.stdout_lines[0] | int < 2
       no_log: true
+    
