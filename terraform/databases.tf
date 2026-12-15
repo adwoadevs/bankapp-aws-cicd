@@ -260,7 +260,12 @@ resource "aws_cloudwatch_metric_alarm" "database" {
   evaluation_periods  = each.value.periods
   comparison_operator = each.value.operator
   threshold           = each.value.threshold
+
+  # Email the admin when the alarm goes off and when it clears.
+  alarm_actions = [aws_sns_topic.alerts.arn]
+  ok_actions    = [aws_sns_topic.alerts.arn]
 }
+
 
 # Dashboard: CPU, connections, read and write latency, and free storage for
 # stage and prod side by side.
