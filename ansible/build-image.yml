@@ -61,7 +61,10 @@
             url_username: "{{ nexus_user }}"
             url_password: "{{ nexus_password.stdout }}"
             force_basic_auth: true
-            mode: "0600"
+            # Readable by everyone: the container runs as a non-root user
+            # (appuser), which must be able to read the jar. The jar holds
+            # no secrets.
+            mode: "0644"
           no_log: true
 
         - name: Log in to the Nexus registry
