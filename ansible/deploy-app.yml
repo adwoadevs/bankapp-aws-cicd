@@ -71,6 +71,9 @@
             username: "{{ nexus_user }}"
             password: "{{ nexus_password.stdout }}"
           no_log: true
+          # Temporary login for the pull, removed again below: not a change
+          # to the server.
+          changed_when: false
 
         # The app logs in as bankapp_app; Flyway uses bankapp_migrate to
         # create or update the tables when the app starts. TLS is required.
@@ -96,6 +99,7 @@
           community.docker.docker_login:
             registry_url: "{{ registry }}"
             state: absent
+          changed_when: false
 
     - name: Wait until the app reports healthy
       ansible.builtin.uri:
