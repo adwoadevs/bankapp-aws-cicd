@@ -689,10 +689,14 @@ resource "aws_instance" "ansible" {
   }
 }
 
-# IAM role for the Docker hosts: Session Manager access, plus permission to
-# read the Ansible public key from Parameter Store (least privilege).
+# IAM roles for the Docker hosts, one per environment, so the stage host cannot
+# read prod's secrets and the prod host cannot read stage's. Each role has
+# Session Manager access, plus permission to read the Ansible public key and
+# the Nexus docker-pull password (least privilege).
 resource "aws_iam_role" "docker" {
-  name = "${var.project_name}-docker-role"
+  for_each = toset(["stage", "prod"])
+
+  name = "${var.project_name}-docker-${each.key}-role"
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -706,18 +710,23 @@ resource "aws_iam_role" "docker" {
   })
 
   tags = {
-    Name = "${var.project_name}-docker-role"
+    Name        = "${var.project_name}-docker-${each.key}-role"
+    Environment = each.key
   }
 }
 
 resource "aws_iam_role_policy_attachment" "docker_ssm" {
-  role       = aws_iam_role.docker.name
+  for_each = aws_iam_role.docker
+
+  role       = each.value.name
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
 resource "aws_iam_role_policy" "docker_read_ansible_key" {
+  for_each = aws_iam_role.docker
+
   name = "read-ansible-public-key"
-  role = aws_iam_role.docker.id
+  role = each.value.id
 
   policy = jsonencode({
     Version = "2012-10-17"
@@ -733,8 +742,10 @@ resource "aws_iam_role_policy" "docker_read_ansible_key" {
 
 # Lets the Docker hosts read the Nexus docker-pull password, to log in and pull images.
 resource "aws_iam_role_policy" "docker_read_nexus_secret" {
+  for_each = aws_iam_role.docker
+
   name = "read-nexus-docker-pull-secret"
-  role = aws_iam_role.docker.id
+  role = each.value.id
 
   policy = jsonencode({
     Version = "2012-10-17"
@@ -749,8 +760,10 @@ resource "aws_iam_role_policy" "docker_read_nexus_secret" {
 }
 
 resource "aws_iam_instance_profile" "docker" {
-  name = "${var.project_name}-docker-profile"
-  role = aws_iam_role.docker.name
+  for_each = aws_iam_role.docker
+
+  name = "${var.project_name}-docker-${each.key}-profile"
+  role = each.value.name
 }
 
 # Docker hosts: run the BankApp containers. One for stage (first private
@@ -766,7 +779,7 @@ resource "aws_instance" "docker" {
   subnet_id              = each.value
   vpc_security_group_ids = [aws_security_group.docker.id]
   key_name               = aws_key_pair.main.key_name
-  iam_instance_profile   = aws_iam_instance_profile.docker.name
+  iam_instance_profile   = aws_iam_instance_profile.docker[each.key].name
 
   # Require IMDSv2 tokens for the instance metadata service.
   metadata_options {
