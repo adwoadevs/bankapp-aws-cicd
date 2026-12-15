@@ -670,7 +670,10 @@ resource "aws_instance" "ansible" {
   }
 
   root_block_device {
+    # Trivy's vulnerability databases (over 1 GB) plus Docker images filled
+    # the default 10 GB disk.
     volume_type = "gp3"
+    volume_size = 30
     encrypted   = true
   }
 
