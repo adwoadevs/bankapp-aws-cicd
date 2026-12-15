@@ -38,3 +38,8 @@ variable "domain_name" {
   type        = string
   default     = "elidevops.xyz"
 }
+
+variable "alert_email" {
+  description = "Email address that receives the CloudWatch alarm notifications. Set in terraform.tfvars, which is not committed."
+  type        = string
+}
