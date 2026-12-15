@@ -1,0 +1,90 @@
+---
+# Creates the BankApp's two MySQL users on the stage or prod database, or
+# resets their passwords to the ones in Secrets Manager. Safe to run again:
+# deploy-app.yml imports it, so it runs before every deploy. On its own:
+#   ansible-playbook db-users.yml -e target=stage
+#
+# bankapp_app:     used by the running app. Read and write data only.
+# bankapp_migrate: used by Flyway when the app starts. May also create and
+#                  change tables.
+# Runs on the Ansible server. Logs in as the RDS master user, whose password
+# RDS keeps in Secrets Manager. The mysql client runs in a container.
+
+- name: Create the BankApp database users
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    region: eu-west-3
+    db_identifier: "bankapp-{{ target }}-db"
+
+  tasks:
+    - name: Check the target was given
+      ansible.builtin.assert:
+        that:
+          - target is defined
+          - target in ["stage", "prod"]
+        fail_msg: "Run with -e target=stage|prod."
+
+    - name: Look up the database address and its master secret
+      ansible.builtin.command: >
+        /usr/local/bin/aws rds describe-db-instances
+        --region {{ region }}
+        --db-instance-identifier {{ db_identifier }}
+        --query "DBInstances[0].{address: Endpoint.Address, secret: MasterUserSecret.SecretArn}"
+        --output json
+      register: db_lookup
+      changed_when: false
+
+    - name: Keep the database address for the deploy
+      ansible.builtin.set_fact:
+        db_address: "{{ (db_lookup.stdout | from_json).address }}"
+        db_master_secret: "{{ (db_lookup.stdout | from_json).secret }}"
+
+    - name: Read the master login and the app and migrate passwords
+      ansible.builtin.command: >
+        /usr/local/bin/aws secretsmanager get-secret-value
+        --region {{ region }}
+        --secret-id {{ item }}
+        --query SecretString --output text
+      loop:
+        - "{{ db_master_secret }}"
+        - "bankapp/{{ target }}/db-app-password"
+        - "bankapp/{{ target }}/db-migrate-password"
+      register: db_secrets
+      changed_when: false
+      no_log: true
+
+    - name: Create or update the users and their permissions
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - --rm
+          - --interactive
+          - --env
+          - MYSQL_PWD
+          - mysql:8.4
+          - mysql
+          - --host={{ db_address }}
+          - --user={{ master.username }}
+          - --ssl-mode=REQUIRED
+          - bankapp
+        stdin: |
+          CREATE USER IF NOT EXISTS 'bankapp_app'@'%' IDENTIFIED BY '{{ app_password }}' REQUIRE SSL;
+          ALTER USER 'bankapp_app'@'%' IDENTIFIED BY '{{ app_password }}' REQUIRE SSL;
+          GRANT SELECT, INSERT, UPDATE, DELETE ON bankapp.* TO 'bankapp_app'@'%';
+          CREATE USER IF NOT EXISTS 'bankapp_migrate'@'%' IDENTIFIED BY '{{ migrate_password }}' REQUIRE SSL;
+          ALTER USER 'bankapp_migrate'@'%' IDENTIFIED BY '{{ migrate_password }}' REQUIRE SSL;
+          GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, DROP, INDEX, REFERENCES ON bankapp.* TO 'bankapp_migrate'@'%';
+      environment:
+        # The master password reaches the mysql client as an environment
+        # variable, so it is not visible in the process list.
+        MYSQL_PWD: "{{ master.password }}"
+      vars:
+        master: "{{ db_secrets.results[0].stdout | from_json }}"
+        app_password: "{{ db_secrets.results[1].stdout }}"
+        migrate_password: "{{ db_secrets.results[2].stdout }}"
+      changed_when: true
+      no_log: true

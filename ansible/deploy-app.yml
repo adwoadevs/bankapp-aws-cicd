@@ -3,6 +3,9 @@
 # Jenkins through SSM Run Command after the image is pushed, for example:
 #   ansible-playbook deploy-app.yml -e target=stage -e app_version=1.0.42
 # Rollback: run it again with the previous version.
+#
+# First makes sure the database users exist (db-users.yml), then runs the app
+# with the prod profile, connected to the environment's RDS database.
 
 - name: Check the inputs
   hosts: localhost
@@ -18,27 +21,45 @@
           - app_version != "latest"
         fail_msg: "Run with -e target=stage|prod -e app_version=<version>. The tag 'latest' is not used."
 
+- name: Create or update the database users
+  ansible.builtin.import_playbook: db-users.yml
+
 - name: Deploy the BankApp container
   hosts: "{{ target }}"
   become: true
   gather_facts: false
 
   vars:
+    region: eu-west-3
     registry: "{{ nexus_address }}:8085"
     image: "{{ registry }}/bankapp:{{ app_version }}"
     nexus_user: docker-pull
-    # The default profile uses the built-in H2 database until the database
-    # sprint; then this becomes prod.
-    spring_profile: default
+    # Found by db-users.yml on the Ansible server.
+    db_address: "{{ hostvars['localhost']['db_address'] }}"
 
   tasks:
     - name: Read the Nexus docker-pull password from Secrets Manager
       ansible.builtin.command: >
         /usr/local/bin/aws secretsmanager get-secret-value
-        --region eu-west-3
+        --region {{ region }}
         --secret-id bankapp/nexus/docker-pull-password
         --query SecretString --output text
       register: nexus_password
+      changed_when: false
+      no_log: true
+
+    # Read on the Docker host itself, whose IAM role can read only its own
+    # environment's database passwords.
+    - name: Read the app and migrate database passwords from Secrets Manager
+      ansible.builtin.command: >
+        /usr/local/bin/aws secretsmanager get-secret-value
+        --region {{ region }}
+        --secret-id bankapp/{{ target }}/db-{{ item }}-password
+        --query SecretString --output text
+      loop:
+        - app
+        - migrate
+      register: db_passwords
       changed_when: false
       no_log: true
 
@@ -51,6 +72,8 @@
             password: "{{ nexus_password.stdout }}"
           no_log: true
 
+        # The app logs in as bankapp_app; Flyway uses bankapp_migrate to
+        # create or update the tables when the app starts. TLS is required.
         - name: Run the BankApp container
           community.docker.docker_container:
             name: bankapp
@@ -60,7 +83,13 @@
             published_ports:
               - "8080:8080"
             env:
-              SPRING_PROFILES_ACTIVE: "{{ spring_profile }}"
+              SPRING_PROFILES_ACTIVE: prod
+              DB_URL: "jdbc:mysql://{{ db_address }}:3306/bankapp?sslMode=REQUIRED"
+              DB_USERNAME: bankapp_app
+              DB_PASSWORD: "{{ db_passwords.results[0].stdout }}"
+              FLYWAY_USERNAME: bankapp_migrate
+              FLYWAY_PASSWORD: "{{ db_passwords.results[1].stdout }}"
+          no_log: true
 
       always:
         - name: Log out of the Nexus registry
